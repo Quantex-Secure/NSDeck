@@ -41,6 +41,7 @@ public sealed class Route53DnsProvider : IDnsProvider, IDisposable
     }
 
     public string ProviderName => "AWS Route 53";
+    public bool RequiresUniformRecordSetTtl => true;
 
     public async Task<IReadOnlyList<DomainSummary>> GetDomainsAsync(CancellationToken cancellationToken = default)
     {

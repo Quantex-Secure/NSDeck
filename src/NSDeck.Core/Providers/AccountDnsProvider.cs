@@ -9,6 +9,7 @@ public sealed class AccountDnsProvider(IDnsProvider source, string profileId, st
     public string AccountId => profileId + "/" + source.AccountId;
     public bool IsReadOnly => readOnly || source.IsReadOnly;
     public bool SupportsPublicDnsPropagation => source.SupportsPublicDnsPropagation;
+    public bool RequiresUniformRecordSetTtl => source.RequiresUniformRecordSetTtl;
     public async Task<IReadOnlyList<DomainSummary>> GetDomainsAsync(CancellationToken ct = default) =>
         (await source.GetDomainsAsync(ct)).Select(z => z with { Provider = ProviderName }).ToArray();
     public Task<DnsZone> GetZoneAsync(string domain, CancellationToken ct = default) => source.GetZoneAsync(domain, ct);

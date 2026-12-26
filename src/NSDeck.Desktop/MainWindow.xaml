@@ -31,6 +31,7 @@
                 <Separator/>
                 <MenuItem Header="Apply Changes" Click="ApplyChanges_Click"/>
                 <MenuItem Header="Refresh" Click="Refresh_Click"/>
+                <MenuItem Header="Restore Saved Draft…" Click="RestoreDraft_Click" IsEnabled="{Binding CanEdit}"/>
             </MenuItem>
             <MenuItem Header="_View"><MenuItem Header="Zone History…" Click="History_Click"/></MenuItem>
             <MenuItem Header="_Help">
@@ -176,6 +177,14 @@
                             <DataGridTextColumn Header="Value" Binding="{Binding Record.Value}" Width="*"/>
                             <DataGridTextColumn Header="TTL" Binding="{Binding Record.TtlSeconds}" Width="100"/>
                             <DataGridTextColumn Header="Priority" Binding="{Binding Record.Priority}" Width="90"/>
+                            <DataGridTemplateColumn Width="78">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Content="Undo" Click="UndoChange_Click" ToolTip="Undo only this pending change"
+                                                Style="{StaticResource ToolbarButtonStyle}" Padding="6,2" Foreground="{StaticResource AccentBrush}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>

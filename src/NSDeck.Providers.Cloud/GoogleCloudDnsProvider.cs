@@ -50,6 +50,7 @@ public sealed class GoogleCloudDnsProvider : IDnsProvider, IDisposable
     public string AccountId => "google/" + _options.ProjectId;
 
     public string ProviderName => "Google Cloud DNS";
+    public bool RequiresUniformRecordSetTtl => true;
 
     public async Task<IReadOnlyList<DomainSummary>> GetDomainsAsync(CancellationToken cancellationToken = default)
     {

@@ -7,6 +7,7 @@ public interface IDnsProvider
 {
     string ProviderName { get; }
     bool SupportsPublicDnsPropagation => true;
+    bool RequiresUniformRecordSetTtl => false;
     bool IsReadOnly => false;
     string AccountId => ProviderName;
     string? ZoneId => null;

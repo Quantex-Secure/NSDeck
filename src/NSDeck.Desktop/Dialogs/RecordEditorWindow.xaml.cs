@@ -7,9 +7,11 @@ namespace NSDeck.Desktop.Dialogs;
 
 public partial class RecordEditorWindow : Window
 {
+    private const string DefaultTtl = "1800";
     private readonly DnsRecord? _source;
+    private string _suggestedTtl = DefaultTtl;
 
-    public RecordEditorWindow(DnsRecord? source = null)
+    public RecordEditorWindow(DnsRecord? source = null, IReadOnlyList<DnsRecord>? sharedTtlRecords = null)
     {
         InitializeComponent();
         _source = source;
@@ -19,7 +21,7 @@ public partial class RecordEditorWindow : Window
         if (source is null)
         {
             TypeBox.SelectedItem = "A";
-            TtlBox.Text = "1800";
+            TtlBox.Text = DefaultTtl;
             NameBox.Text = "@";
         }
         else
@@ -33,9 +35,33 @@ public partial class RecordEditorWindow : Window
             PriorityBox.Text = source.Priority?.ToString() ?? string.Empty;
         }
         UpdatePriorityState();
+        if (sharedTtlRecords is not null)
+        {
+            NameBox.TextChanged += (_, _) => UpdateRecordSetTtl(sharedTtlRecords);
+            TypeBox.SelectionChanged += (_, _) => UpdateRecordSetTtl(sharedTtlRecords);
+            UpdateRecordSetTtl(sharedTtlRecords);
+        }
     }
 
     public DnsRecord? Result { get; private set; }
+
+    private void UpdateRecordSetTtl(IReadOnlyList<DnsRecord> records)
+    {
+        if (TypeBox.SelectedItem is not string type) return;
+        var name = NameBox.Text.Trim().TrimEnd('.');
+        var ttls = records.Where(r => !r.IsReadOnly && r.LocalId != _source?.LocalId &&
+                r.Name.Trim().TrimEnd('.').Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                r.Type.Equals(type, StringComparison.OrdinalIgnoreCase))
+            .Select(r => r.TtlSeconds).Distinct().Take(2).ToArray();
+        EditorHint.Text = ttls.Length == 1
+            ? $"Other values in this record set use {ttls[0]} seconds. All values with this name and type must share the same TTL."
+            : "This provider requires all records with the same name and type to use the same TTL in seconds.";
+
+        // Only replace our own defaults. Keep edits and manually entered TTLs intact.
+        if (_source is not null || TtlBox.Text != _suggestedTtl) return;
+        _suggestedTtl = ttls.Length == 1 ? ttls[0].ToString() : DefaultTtl;
+        TtlBox.Text = _suggestedTtl;
+    }
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {

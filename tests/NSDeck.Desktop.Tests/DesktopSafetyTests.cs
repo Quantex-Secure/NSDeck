@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows.Threading;
 using NSDeck.Core.Models;
 using NSDeck.Core.Providers;
+using NSDeck.Core.Services;
 using NSDeck.Core.Storage;
 using NSDeck.Desktop.Services;
 using NSDeck.Desktop.ViewModels;
@@ -35,8 +36,196 @@ public sealed class DesktopSafetyTests
         }
         var bytes = await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(Path.Combine(directory, "drafts"))));
         Assert.DoesNotContain("private draft text", System.Text.Encoding.UTF8.GetString(bytes));
-        using var restored = Create(directory); restored.Accounts.Add(new(provider, [zone])); await restored.SelectDomainAsync(zone);
+        using var restored = Create(directory); restored.Accounts.Add(new(new Provider("first"), [zone])); await restored.SelectDomainAsync(zone);
         Assert.Single(restored.PendingChanges); Assert.Contains(restored.GetCurrentRecords(), r => r.Name == "draft" && r.TtlSeconds == 600);
+    });
+
+    [Fact]
+    public Task Legacy_draft_reconciles_fresh_ids_and_keeps_live_managed_records() => Sta(async directory =>
+    {
+        var zone = new DomainSummary("example.com", "cloud", ZoneId: "zone");
+        static DnsRecord Txt(string value) => new() { Name = "@", Type = "TXT", Value = value, ProviderRecordId = "set", TtlSeconds = 3600 };
+        static DnsRecord Soa(string serial) => new() { Name = "@", Type = "SOA", Value = serial, IsReadOnly = true };
+        var live = new DnsRecord[] {
+            Txt("first"), Txt("second"), Soa("latest"),
+            new() { Name = "www", Type = "CNAME", Value = "example.com." }
+        };
+        var provider = new Provider("cloud", live);
+        var drafts = new DraftStore(directory);
+        drafts.Save(new(zone.Name, provider.ProviderName, zone.ZoneId, ZoneComparer.Fingerprint(live), [
+            new() { Name = "@", Type = "TXT", Value = "new" }, Txt("second"), Soa("old"), Txt("first")
+        ]));
+
+        using var vm = Create(directory);
+        vm.Accounts.Add(new(provider, [zone]));
+        await vm.SelectDomainAsync(zone);
+
+        Assert.Equal(2, vm.PendingChanges.Count);
+        Assert.Equal("new", Assert.Single(vm.PendingChanges, c => c.Kind == ZoneChangeKind.Add).Record.Value);
+        var deletion = Assert.Single(vm.PendingChanges, c => c.Kind == ZoneChangeKind.Delete);
+        Assert.Equal("www", deletion.Record.Name);
+        Assert.Equal("latest", Assert.Single(vm.Records, r => r.Model.IsReadOnly).Value);
+        Assert.Equal(2, vm.Records.Count(r => r.Status == "Unchanged"));
+        vm.UndoChange(deletion);
+        Assert.Equal(ZoneChangeKind.Add, Assert.Single(vm.PendingChanges).Kind);
+        Assert.Equal("Unchanged", Assert.Single(vm.Records, r => r.Name == "www").Status);
+        var saved = drafts.Load(zone.Name, provider.ProviderName, zone.ZoneId)!;
+        Assert.Contains(saved.Records, r => r.Name == "www");
+        Assert.Contains(saved.Records, r => r.Value == "new");
+        vm.UndoChange(Assert.Single(vm.PendingChanges));
+        Assert.Empty(vm.PendingChanges);
+        Assert.Null(drafts.Load(zone.Name, provider.ProviderName, zone.ZoneId));
+        Assert.Equal(0, provider.Writes);
+    });
+
+    [Fact]
+    public Task Failed_apply_restores_only_the_real_update_on_restart() => Sta(async directory =>
+    {
+        var zone = new DomainSummary("example.com", "cloud");
+        using (var vm = Create(directory))
+        {
+            vm.Accounts.Add(new(new Provider("cloud") { FailWrite = true }, [zone]));
+            await vm.SelectDomainAsync(zone);
+            var record = Assert.Single(vm.Records);
+            var edit = record.Model.Clone();
+            edit.Name = "web";
+            edit.Value = "192.0.2.2";
+            vm.UpdateRecord(record, edit);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => vm.ApplyChangesAsync());
+        }
+
+        using var restored = Create(directory);
+        var provider = new Provider("cloud");
+        restored.Accounts.Add(new(provider, [zone]));
+        await restored.SelectDomainAsync(zone);
+        var change = Assert.Single(restored.PendingChanges);
+        Assert.Equal(ZoneChangeKind.Update, change.Kind);
+        Assert.Equal("192.0.2.1", change.Original!.Value);
+        Assert.Equal("web", change.Record.Name);
+        Assert.Equal("192.0.2.2", change.Record.Value);
+        restored.RestoreSavedDraft();
+        Assert.Equal(ZoneChangeKind.Update, Assert.Single(restored.PendingChanges).Kind);
+        Assert.Equal(0, provider.Writes);
+    });
+
+    [Fact]
+    public Task Provider_already_matching_the_draft_does_not_prompt_for_another_apply() => Sta(async directory =>
+    {
+        var provider = new Provider("cloud");
+        var zone = new DomainSummary("example.com", provider.ProviderName);
+        var drafts = new DraftStore(directory);
+        drafts.Save(new(zone.Name, provider.ProviderName, null, "earlier-baseline",
+            [new() { Name = "@", Type = "A", Value = "192.0.2.1", TtlSeconds = 300 }]));
+        using var vm = Create(directory);
+        vm.Accounts.Add(new(provider, [zone]));
+        await vm.SelectDomainAsync(zone);
+        Assert.Empty(vm.PendingChanges);
+        Assert.Null(drafts.Load(zone.Name, provider.ProviderName, null));
+        Assert.Equal(ApplyZoneResult.NoChanges, await vm.ApplyChangesAsync());
+        Assert.Equal(0, provider.Writes);
+    });
+
+    [Fact]
+    public Task Diverged_draft_requires_manual_restore_and_matches_unchanged_rows() => Sta(async directory =>
+    {
+        var provider = new Provider("cloud");
+        var zone = new DomainSummary("example.com", provider.ProviderName);
+        var drafts = new DraftStore(directory);
+        drafts.Save(new(zone.Name, provider.ProviderName, null, "earlier-baseline", [
+            new() { Name = "@", Type = "A", Value = "192.0.2.1", TtlSeconds = 300 },
+            new() { Name = "new", Type = "TXT", Value = "draft" }
+        ]));
+        using var vm = Create(directory);
+        vm.Accounts.Add(new(provider, [zone]));
+        await vm.SelectDomainAsync(zone);
+        Assert.Empty(vm.PendingChanges);
+        Assert.NotNull(drafts.Load(zone.Name, provider.ProviderName, null));
+        vm.RestoreSavedDraft();
+        Assert.Equal("new", Assert.Single(vm.PendingChanges).Record.Name);
+        Assert.Equal(0, provider.Writes);
+    });
+
+    [Fact]
+    public Task Confirmed_switch_discards_only_the_outgoing_zone_draft() => Sta(async directory =>
+    {
+        var provider = new Provider("cloud");
+        var first = new DomainSummary("example.com", provider.ProviderName, ZoneId: "one");
+        var second = first with { ZoneId = "two" };
+        var drafts = new DraftStore(directory);
+        using (var previous = Create(directory))
+        {
+            previous.Accounts.Add(new(provider, [second]));
+            await previous.SelectDomainAsync(second);
+            previous.AddRecord(new() { Name = "second", Type = "A", Value = "192.0.2.2" });
+        }
+
+        using var vm = Create(directory);
+        vm.Accounts.Add(new(provider, [first, second]));
+        await vm.SelectDomainAsync(first);
+        vm.AddRecord(new() { Name = "first", Type = "A", Value = "192.0.2.3" });
+        await vm.SelectDomainAsync(second);
+
+        Assert.Null(drafts.Load(first.Name, provider.ProviderName, first.ZoneId));
+        Assert.NotNull(drafts.Load(second.Name, provider.ProviderName, second.ZoneId));
+        Assert.Equal("second", Assert.Single(vm.PendingChanges).Record.Name);
+
+        await vm.SelectDomainAsync(first);
+        Assert.Empty(vm.PendingChanges);
+        Assert.Equal("@", Assert.Single(vm.Records).Name);
+        Assert.Equal(0, provider.Writes);
+    });
+
+    [Fact]
+    public Task Confirmed_refresh_does_not_restore_the_discarded_draft() => Sta(async directory =>
+    {
+        using var vm = Create(directory);
+        var provider = new Provider("cloud");
+        var zone = new DomainSummary("example.com", provider.ProviderName);
+        vm.Accounts.Add(new(provider, [zone]));
+        await vm.SelectDomainAsync(zone);
+        vm.DeleteRecord(Assert.Single(vm.Records));
+
+        await vm.RefreshZoneAsync();
+
+        Assert.Empty(vm.PendingChanges);
+        Assert.Equal("@", Assert.Single(vm.Records).Name);
+        Assert.Null(new DraftStore(directory).Load(zone.Name, provider.ProviderName, zone.ZoneId));
+        Assert.Equal(0, provider.Writes);
+    });
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task Unsuccessful_read_preserves_pending_changes_and_saved_draft(bool refresh, bool cancel) => Sta(async directory =>
+    {
+        using var vm = Create(directory);
+        var provider = new Provider("cloud");
+        var zone = new DomainSummary("example.com", provider.ProviderName);
+        var other = new DomainSummary("example.net", provider.ProviderName);
+        vm.Accounts.Add(new(provider, [zone, other]));
+        await vm.SelectDomainAsync(zone);
+        vm.AddRecord(new() { Name = "keep", Type = "A", Value = "192.0.2.2" });
+
+        var unavailable = new Provider(provider.ProviderName) { FailRead = !cancel, WaitForCancellation = cancel };
+        vm.Accounts[0] = new(unavailable, [zone, other]);
+        var read = refresh ? vm.RefreshZoneAsync() : vm.SelectDomainAsync(other);
+        if (cancel)
+        {
+            vm.CancelCurrentOperation();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => read);
+        }
+
+        Assert.Equal(zone, vm.SelectedDomain);
+        Assert.Equal("keep", Assert.Single(vm.PendingChanges).Record.Name);
+        var saved = new DraftStore(directory).Load(zone.Name, provider.ProviderName, zone.ZoneId);
+        Assert.NotNull(saved);
+        Assert.Contains(saved.Records, r => r.Name == "keep");
     });
 
     [Fact]
@@ -109,13 +298,14 @@ public sealed class DesktopSafetyTests
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA); thread.Start(); return completion.Task;
     }
-    private sealed class Provider(string name) : IDnsProvider
+    private sealed class Provider(string name, IReadOnlyList<DnsRecord>? records = null) : IDnsProvider
     {
         public string ProviderName => name;
         public bool FailRead { get; init; }
+        public bool FailWrite { get; init; }
         public bool WaitForCancellation { get; init; }
         public int Writes { get; private set; }
-        private IReadOnlyList<DnsRecord> _records = [new() { Name = "@", Type = "A", Value = "192.0.2.1", TtlSeconds = 300 }];
+        private IReadOnlyList<DnsRecord> _records = records ?? [new() { Name = "@", Type = "A", Value = "192.0.2.1", TtlSeconds = 300 }];
         public Task<IReadOnlyList<DomainSummary>> GetDomainsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<DomainSummary>>([new("example.com", name)]);
         public async Task<DnsZone> GetZoneAsync(string domain, CancellationToken ct = default)
         {
@@ -124,6 +314,11 @@ public sealed class DesktopSafetyTests
             return new(domain, name, _records.Select(r => r.Clone()).ToArray(), DateTimeOffset.Now);
         }
         public Task ReplaceZoneAsync(string domain, IReadOnlyList<DnsRecord> records, CancellationToken ct = default)
-        { Writes++; _records = records.Select(r => r.Clone()).ToArray(); return Task.CompletedTask; }
+        {
+            Writes++;
+            if (FailWrite) throw new InvalidOperationException("Write failed.");
+            _records = records.Select(r => r.Clone()).ToArray();
+            return Task.CompletedTask;
+        }
     }
 }

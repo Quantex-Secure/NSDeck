@@ -18,7 +18,7 @@
             <TextBlock Grid.Column="2" Text="Priority" VerticalAlignment="Center" Margin="22,0,0,0"/><TextBox x:Name="PriorityBox" Grid.Column="3"/>
         </Grid>
         <Border Grid.Row="5" Padding="14" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="4" VerticalAlignment="Top">
-            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedTextBrush}" Text="Changes are staged locally. The complete zone will be validated and compared with Namecheap again before Apply Changes writes it."/>
+            <TextBlock x:Name="EditorHint" TextWrapping="Wrap" Foreground="{StaticResource MutedTextBrush}" Text="Changes are staged locally. Apply Changes validates the zone and checks for changes at your DNS provider before writing."/>
         </Border>
         <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Cancel" Style="{StaticResource ToolbarButtonStyle}" MinWidth="92" Click="Cancel_Click"/>

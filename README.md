@@ -8,9 +8,9 @@
 
 **A Quantex Secure product. Free and open source under Apache 2.0.**
 
-**[Download the Windows preview](https://github.com/Quantex-Secure/NSDeck/releases)** · [Scanner and guided setup](docs/BEST_PRACTICES.md) · [0.7 release notes](docs/RELEASE_NOTES_0.7.md)
+**[Download the Windows preview](https://github.com/Quantex-Secure/NSDeck/releases)** · [Scanner and guided setup](docs/BEST_PRACTICES.md) · [0.7.2 release notes](docs/RELEASE_NOTES_0.7.2.md)
 
-Choose the per-user installer or portable ZIP. Windows 11 x64 is the tested desktop platform; the .NET runtime is included. Preview binaries are unsigned. See the release notes for checksum verification.
+Choose the per-user installer or portable ZIP for Windows x64. The .NET runtime is included. See the release notes for signature and checksum verification.
 
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)
@@ -65,7 +65,7 @@ Provider-managed and unsupported records are displayed read-only where returned 
 
 ## Running
 
-Download a Windows preview package from the repository's [Releases page](https://github.com/Quantex-Secure/NSDeck/releases). Verify the accompanying SHA-256 checksum before running it. Until Quantex Secure publishes Authenticode-signed builds, Windows may display an unknown-publisher warning.
+Download a Windows preview package from the repository's [Releases page](https://github.com/Quantex-Secure/NSDeck/releases). Verify the SHA-256 checksum and the Windows signature on the executable before running it. The 0.7.0 and 0.7.1 previews were unsigned.
 
 To run from source:
 
@@ -149,7 +149,11 @@ Public resolver results are informational. Cloudflare or Google can continue ret
 
 ## Drafts and recovery
 
-Edits are saved as DPAPI-encrypted drafts beneath `%LOCALAPPDATA%\NSDeck\drafts`. Matching drafts restore when you reopen their zone. If the zone changed, **Action → Restore Saved Draft** stages the saved desired state for explicit review. **Clear All** discards the current draft.
+Edits are saved as DPAPI-encrypted drafts beneath `%LOCALAPPDATA%\NSDeck\drafts`. When you reopen a zone, NSDeck restores only the differences from the matching draft. If the provider already has the desired records, NSDeck clears the completed draft. If the zone changed in another way, **Action → Restore Saved Draft** stages the saved zone for review. Check for deletions of records added since the draft was saved.
+
+Use **Undo** beside a pending change to drop that edit and keep the rest. **Clear All** discards the entire draft for the selected zone. Confirming discard when refreshing or opening another zone removes the draft once the new read succeeds. A failed or cancelled read keeps your edits.
+
+For Azure DNS, Google Cloud DNS, and Route 53, a new record defaults to the TTL of other values with the same name and type. If a saved draft contains conflicting TTLs, edit the staged record to match the existing set before applying.
 
 New snapshot history is scoped by profile, provider account, and zone ID. Legacy unscoped snapshots remain on disk and can be imported explicitly. Snapshots from another identified account/zone are rejected by normal restore.
 
@@ -167,7 +171,7 @@ The GitHub Actions workflow runs the public-source scan, Windows PowerShell 5.1 
 
 ## Release packaging
 
-`build-release.ps1` runs the tests and produces a versioned executable, ZIP archive, and SHA-256 checksum. If Inno Setup is installed, it also builds the per-user Windows installer. Authenticode signing is supported when a certificate thumbprint is supplied; see `docs\RELEASE.md`.
+`build-release.ps1` runs the tests and produces a versioned executable, ZIP archive, and SHA-256 checksums. If Inno Setup is on PATH, it also builds the per-user Windows installer. See [release and signing](docs/RELEASE.md) for Azure Artifact Signing and local certificate options.
 
 Before publishing the repository or a GitHub release, follow [the public release checklist](docs/PUBLIC_RELEASE.md). The release build runs a generic secret and local-path scan. Organization-specific blocked terms can be supplied through `-BlockedTerms` or an ignored local `.public-release-blocked-terms.txt` file.
 
@@ -187,7 +191,6 @@ Copyright © 2026 Quantex Secure. NSDeck is licensed under [Apache License 2.0](
 
 ## Current limitations
 
-- The executable is unsigned, so Windows may show an unrecognized-publisher warning.
 - Live provider calls are not part of the automated build because credentials are deliberately excluded.
 - Cloudflare proxy state is preserved when existing records are patched; newly created records default to DNS-only.
 - Advanced Route 53 aliases/routing policies and Google routing-policy records remain untouched and require their provider consoles.

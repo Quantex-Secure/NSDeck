@@ -6,7 +6,9 @@ using NSDeck.Core.Models;
 
 namespace NSDeck.Desktop.Services;
 
-public sealed record ZoneDraft(string Domain, string AccountId, string? ZoneId, string OriginalFingerprint, IReadOnlyList<DnsRecord> Records);
+public sealed record ZoneDraft(
+    string Domain, string AccountId, string? ZoneId, string OriginalFingerprint,
+    IReadOnlyList<DnsRecord> Records, IReadOnlyList<DnsRecord>? UpdateOriginals = null);
 
 public sealed class DraftStore(string root)
 {
@@ -21,7 +23,12 @@ public sealed class DraftStore(string root)
     public ZoneDraft? Load(string domain, string account, string? zone)
     {
         var path = PathFor(domain, account, zone);
-        return !File.Exists(path) ? null : JsonSerializer.Deserialize<ZoneDraft>(SettingsStore.Unprotect(File.ReadAllBytes(path)));
+        if (!File.Exists(path)) return null;
+        var draft = JsonSerializer.Deserialize<ZoneDraft>(SettingsStore.Unprotect(File.ReadAllBytes(path)));
+        if (draft is null || draft.AccountId != account || draft.ZoneId != zone ||
+            !string.Equals(draft.Domain, domain, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The saved draft does not match the selected account and zone.");
+        return draft;
     }
     public void Delete(string domain, string account, string? zone) => File.Delete(PathFor(domain, account, zone));
     private string PathFor(string domain, string account, string? zone) => Path.Combine(root, "drafts",
