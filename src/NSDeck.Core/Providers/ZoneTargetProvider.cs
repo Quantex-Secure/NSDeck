@@ -11,6 +11,7 @@ public sealed class ZoneTargetProvider(IDnsProvider source, DomainSummary zone) 
     public string? ZoneId => zone.ZoneId;
     public bool IsReadOnly => source.IsReadOnly;
     public bool SupportsPublicDnsPropagation => zone.IsPublic && source.SupportsPublicDnsPropagation;
+    public bool RequiresUniformRecordSetTtl => source.RequiresUniformRecordSetTtl;
     public Task<IReadOnlyList<DomainSummary>> GetDomainsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<DomainSummary>>([zone]);
     public Task<DnsZone> GetZoneAsync(string domain, CancellationToken ct = default) { Check(domain); return source.GetZoneAsync(zone, ct); }
     public Task ReplaceZoneAsync(string domain, IReadOnlyList<DnsRecord> records, CancellationToken ct = default)

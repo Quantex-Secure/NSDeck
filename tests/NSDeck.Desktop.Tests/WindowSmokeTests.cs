@@ -42,7 +42,9 @@ public sealed class WindowSmokeTests
                     catch (Exception ex) { completion.TrySetException(ex); scanner.Close(); }
                 }));
                 scanner.ShowDialog(); Assert.Single(scanner.Result!);
-                var editor = new RecordEditorWindow(records[0]);
+                CheckRecordSetTtlDefaults();
+                var editor = new RecordEditorWindow(records[0], sharedTtlRecords:
+                    [records[0], new() { Name = "@", Type = "A", Value = "192.0.2.2", TtlSeconds = 3600 }]);
                 editor.Loaded += (_, _) => editor.Dispatcher.BeginInvoke(new Action(() =>
                 {
                     try
@@ -55,6 +57,12 @@ public sealed class WindowSmokeTests
                 editor.ShowDialog(); Assert.Equal(600, editor.Result!.TtlSeconds);
                 var main = new NSDeck.Desktop.MainWindow(designPreview: true);
                 main.Show(); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                var vm = (MainViewModel)main.DataContext;
+                Capture(main, "pending-changes.png");
+                var undo = Descendants(main).OfType<Button>().Single(b =>
+                    Equals(b.Content, "Undo") && b.DataContext is ZoneChange { Kind: ZoneChangeKind.Update });
+                undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(ZoneChangeKind.Add, Assert.Single(vm.PendingChanges).Kind);
                 var profileSettings = new AppSettings { ActiveProfileId = "default", Profiles = [new() { Id = "default", Name = "Default" }, new() { Id = "test", Name = "Test profile" }] };
                 var accounts = new AccountProfilesWindow(profileSettings);
                 accounts.Loaded += (_, _) => accounts.Dispatcher.BeginInvoke(new Action(() =>
@@ -65,7 +73,6 @@ public sealed class WindowSmokeTests
                 accounts.ShowDialog(); Assert.Equal("test", accounts.Result!.ActiveProfileId);
                 var reopened = new AccountProfilesWindow(accounts.Result);
                 reopened.Show(); Assert.Equal("test", ((AccountProfile)Field<ListBox>(reopened, "_list").SelectedItem).Id); reopened.Close();
-                var vm = (MainViewModel)main.DataContext;
                 Pump(vm.ConfigureAsync(accounts.Result));
                 var selector = (ComboBox)main.FindName("ProfileSelector");
                 Assert.Equal("test", selector.SelectedValue);
@@ -82,6 +89,40 @@ public sealed class WindowSmokeTests
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA); thread.Start(); return completion.Task;
     }
+    private static void CheckRecordSetTtlDefaults()
+    {
+        var editor = new RecordEditorWindow(sharedTtlRecords:
+        [
+            new() { Name = "@", Type = "A", Value = "192.0.2.1", TtlSeconds = 600 },
+            new() { Name = "@", Type = "TXT", Value = "first", TtlSeconds = 3600 },
+            new() { Name = "@", Type = "TXT", Value = "second", TtlSeconds = 3600 },
+            new() { Name = "www", Type = "TXT", Value = "third", TtlSeconds = 1234 }
+        ]);
+        editor.Show();
+        var ttl = (ComboBox)editor.FindName("TtlBox");
+        var type = (ComboBox)editor.FindName("TypeBox");
+        var name = (TextBox)editor.FindName("NameBox");
+        Assert.Equal("600", ttl.Text);
+        type.SelectedItem = "TXT";
+        Assert.Equal("3600", ttl.Text);
+        Assert.Contains("3600", ((TextBlock)editor.FindName("EditorHint")).Text);
+        Capture(editor, "shared-ttl.png");
+        name.Text = "WWW.";
+        Assert.Equal("1234", ttl.Text);
+        name.Text = "another";
+        Assert.Equal("1800", ttl.Text);
+        ttl.Text = "7200";
+        name.Text = "@";
+        type.SelectedItem = "A";
+        Assert.Equal("7200", ttl.Text);
+        editor.Close();
+
+        var standard = new RecordEditorWindow();
+        ((ComboBox)standard.FindName("TypeBox")).SelectedItem = "TXT";
+        Assert.Equal("1800", ((ComboBox)standard.FindName("TtlBox")).Text);
+        standard.Close();
+    }
+
     private static T Field<T>(object owner, string name) => (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(owner)!;
     private static void Pump(Task task)
     {
@@ -105,9 +146,10 @@ public sealed class WindowSmokeTests
         var directory = Environment.GetEnvironmentVariable("NSDECK_REVIEW_CAPTURE_DIRECTORY"); if (string.IsNullOrWhiteSpace(directory)) return;
         window.UpdateLayout(); Directory.CreateDirectory(directory);
         var content = (FrameworkElement)window.Content;
-        var bitmap = new RenderTargetBitmap((int)content.ActualWidth, (int)content.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        var bitmap = new RenderTargetBitmap((int)(content.ActualWidth + content.Margin.Left + content.Margin.Right),
+            (int)(content.ActualHeight + content.Margin.Top + content.Margin.Bottom), 96, 96, PixelFormats.Pbgra32);
         var background = new DrawingVisual();
-        using (var drawing = background.RenderOpen()) drawing.DrawRectangle(window.Background ?? Brushes.White, null, new Rect(0, 0, content.ActualWidth, content.ActualHeight));
+        using (var drawing = background.RenderOpen()) drawing.DrawRectangle(window.Background ?? Brushes.White, null, new Rect(0, 0, bitmap.PixelWidth, bitmap.PixelHeight));
         bitmap.Render(background); bitmap.Render(content);
         var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var stream = File.Create(Path.Combine(directory, name)); encoder.Save(stream);

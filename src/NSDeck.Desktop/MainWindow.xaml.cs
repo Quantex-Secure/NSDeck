@@ -108,7 +108,7 @@ public partial class MainWindow : Window
         {
             var choice = MessageBox.Show(this,
                 $"Discard {_viewModel.PendingChanges.Count} pending change{(_viewModel.PendingChanges.Count == 1 ? string.Empty : "s")} and open {domain.Name}?",
-                "Pending changes", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                "Pending changes", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
             if (choice != MessageBoxResult.Yes)
             {
                 SelectCurrentDomainInTree();
@@ -123,14 +123,15 @@ public partial class MainWindow : Window
     {
         if (_viewModel.HasPendingChanges && MessageBox.Show(this,
                 "Refresh will discard all pending changes. Continue?", "Refresh zone",
-                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await ExecuteUiAsync(() => _viewModel.RefreshZoneAsync(), "Unable to refresh the zone");
     }
 
     private void NewRecord_Click(object sender, RoutedEventArgs e)
     {
         if (!_viewModel.CanEdit) return;
-        var dialog = new RecordEditorWindow { Owner = this };
+        var dialog = new RecordEditorWindow(
+            sharedTtlRecords: _viewModel.RequiresUniformRecordSetTtl ? _viewModel.GetCurrentRecords() : null) { Owner = this };
         if (dialog.ShowDialog() == true && dialog.Result is not null) _viewModel.AddRecord(dialog.Result);
     }
 
@@ -140,7 +141,8 @@ public partial class MainWindow : Window
     private void EditSelectedRecord()
     {
         if (!_viewModel.CanEdit || _viewModel.SelectedRecord is null || _viewModel.SelectedRecord.Model.IsReadOnly || RecordsGrid.SelectedItems.Count != 1) return;
-        var dialog = new RecordEditorWindow(_viewModel.SelectedRecord.Model.Clone()) { Owner = this };
+        var dialog = new RecordEditorWindow(_viewModel.SelectedRecord.Model.Clone(),
+            sharedTtlRecords: _viewModel.RequiresUniformRecordSetTtl ? _viewModel.GetCurrentRecords() : null) { Owner = this };
         if (dialog.ShowDialog() == true && dialog.Result is not null)
             _viewModel.UpdateRecord(_viewModel.SelectedRecord, dialog.Result);
     }
@@ -181,10 +183,16 @@ public partial class MainWindow : Window
             return;
         }
         var risk = _viewModel.AnalyzeCurrentRisks();
+        var deletions = _viewModel.PendingChanges.Where(c => c.Kind == ZoneChangeKind.Delete)
+            .Select(c => $"{c.Record.Name} {c.Record.Type}").ToArray();
+        var deletionReview = deletions.Length == 0 ? string.Empty :
+            $"\n\nRecords to delete ({deletions.Length})\n{string.Join("\n", deletions.Take(5))}" +
+            (deletions.Length > 5 ? $"\n… and {deletions.Length - 5} more. Review the full list in Pending Changes." : "");
         var riskReview = risk.HasWarnings ? $"\n\nRisk review:\n{risk.Summary}" : string.Empty;
         if (MessageBox.Show(this,
-                $"Apply {_viewModel.PendingChanges.Count} pending change{(_viewModel.PendingChanges.Count == 1 ? string.Empty : "s")} to {_viewModel.TargetDisplay}?\n\nA pre-change snapshot will be saved first.{riskReview}",
-                "Apply complete zone", MessageBoxButton.YesNo, risk.HasWarnings ? MessageBoxImage.Warning : MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                $"Apply {_viewModel.PendingChanges.Count} pending change{(_viewModel.PendingChanges.Count == 1 ? string.Empty : "s")} to {_viewModel.TargetDisplay}?\n\nA pre-change snapshot will be saved first.{deletionReview}{riskReview}",
+                "Apply complete zone", MessageBoxButton.YesNo, risk.HasWarnings || deletions.Length > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (risk.HasCriticalRisks && MessageBox.Show(this,
                 $"This plan contains critical DNS risks for {_viewModel.TargetDisplay}. Are you certain you want to continue?",
                 "Confirm critical DNS change", MessageBoxButton.YesNo, MessageBoxImage.Stop) != MessageBoxResult.Yes) return;
@@ -231,7 +239,8 @@ public partial class MainWindow : Window
     private async void RestoreDraft_Click(object sender, RoutedEventArgs e)
     {
         if (!_viewModel.CanEdit) return;
-        if (MessageBox.Show(this, "Stage the saved draft against the current zone? Review all resulting differences before applying.", "Restore saved draft", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        if (MessageBox.Show(this, "Stage the saved draft against the current zone? This can stage the deletion of records added since the draft was saved. Review every difference before applying.",
+                "Restore saved draft", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await ExecuteUiAsync(() => { _viewModel.RestoreSavedDraft(); return Task.CompletedTask; }, "Unable to restore draft");
     }
 
@@ -249,11 +258,18 @@ public partial class MainWindow : Window
         new ChangeLabWindow(_changeLabService, _viewModel.GetProviderScopes(), _publicDnsResolver) { Owner = this }.ShowDialog();
     }
 
-    private void ClearChanges_Click(object sender, RoutedEventArgs e)
+    private async void UndoChange_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_viewModel.CanEdit || sender is not Button { DataContext: ZoneChange change }) return;
+        await ExecuteUiAsync(() => { _viewModel.UndoChange(change); return Task.CompletedTask; }, "Unable to undo the pending change");
+    }
+
+    private async void ClearChanges_Click(object sender, RoutedEventArgs e)
     {
         if (!_viewModel.CanEdit || !_viewModel.HasPendingChanges) return;
-        if (MessageBox.Show(this, "Discard all pending changes?", "Clear changes", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            _viewModel.ClearChanges();
+        if (MessageBox.Show(this, "Discard all pending changes and the saved draft for this zone?", "Clear changes",
+                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
+            await ExecuteUiAsync(() => { _viewModel.ClearChanges(); return Task.CompletedTask; }, "Unable to clear pending changes");
     }
 
     private void ResetFilter_Click(object sender, RoutedEventArgs e)

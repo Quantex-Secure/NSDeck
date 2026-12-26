@@ -133,6 +133,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsDemoMode => _demoMode;
     public bool CanEdit => HasSelectedDomain && !_provider.IsReadOnly && !IsBusy;
     public bool IsReadOnly => _provider.IsReadOnly;
+    public bool RequiresUniformRecordSetTtl => _provider.RequiresUniformRecordSetTtl;
     public string TargetDisplay => SelectedDomain is null ? ProviderDisplay : $"{ProviderDisplay} / {SelectedDomain.DisplayName}{(IsReadOnly ? " — read-only" : "")}";
     public ZoneValidationResult ValidateRecords(IReadOnlyList<DnsRecord> records) => _provider.ValidateRecords(records);
     public bool HasSelectedDomain => SelectedDomain is not null;
@@ -273,8 +274,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    // The UI confirms discard before navigation or refresh. Profile changes and
+    // startup use LoadDomainsCoreAsync and keep drafts for their original target.
     public Task SelectDomainAsync(DomainSummary domain, CancellationToken cancellationToken = default) =>
-        RunBusyAsync(ct => SelectDomainCoreAsync(domain, ct), cancellationToken);
+        RunBusyAsync(ct => SelectDomainCoreAsync(domain, ct, discardPending: HasPendingChanges), cancellationToken);
 
     public Task RefreshZoneAsync(CancellationToken cancellationToken = default)
     {
@@ -283,7 +286,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return Task.CompletedTask;
         }
 
-        return RunBusyAsync(ct => SelectDomainCoreAsync(SelectedDomain, ct), cancellationToken);
+        return SelectDomainAsync(SelectedDomain, cancellationToken);
     }
 
     public void AddRecord(DnsRecord record)
@@ -332,9 +335,31 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void ClearChanges()
     {
-        SetRecords(_originalRecords);
+        EnsureEditable();
         DeleteDraft();
+        SetRecords(_originalRecords);
         StatusMessage = "Pending changes cleared.";
+    }
+
+    public void UndoChange(ZoneChange change)
+    {
+        EnsureEditable();
+        if (!PendingChanges.Contains(change)) return;
+        if (PendingChanges.Count == 1)
+        {
+            ClearChanges();
+            return;
+        }
+
+        var remaining = CurrentRecords().Where(r => r.LocalId != change.Record.LocalId).ToList();
+        if (change.Original is not null)
+        {
+            var index = _originalRecords.TakeWhile(r => r.LocalId != change.Record.LocalId).Count();
+            remaining.Insert(Math.Min(index, remaining.Count), change.Original);
+        }
+        SaveDraft(remaining, PendingChanges.Where(c => c != change));
+        SetCurrentRecords(remaining, persistDraft: false);
+        SetPendingStatus();
     }
 
     public ZoneValidationResult ValidateCurrentZone() => _provider.ValidateRecords(CurrentRecords());
@@ -428,11 +453,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         EnsureEditable();
         if (snapshot.AccountId is not null && (snapshot.AccountId != _provider.AccountId || snapshot.ZoneId != _provider.ZoneId))
             throw new InvalidOperationException("This snapshot belongs to a different account or zone. Export its records and review a migration separately.");
-        var desired = snapshot.Records.Where(r => !r.IsReadOnly).Concat(_originalRecords.Where(r => r.IsReadOnly)).ToArray();
+        StageRestoredRecords(snapshot.Records);
+        StatusMessage = $"Snapshot from {snapshot.CreatedAt:g} is staged. Review the changes before applying.";
+    }
+
+    private void StageRestoredRecords(IReadOnlyList<DnsRecord> records, IReadOnlyList<DnsRecord>? updateOriginals = null)
+    {
+        var desired = ZoneComparer.ReconcileForRestore(_originalRecords, records, updateOriginals);
         var validation = _provider.ValidateRecords(desired);
         if (!validation.IsValid) throw new InvalidOperationException(validation.ErrorSummary);
         SetCurrentRecords(desired);
-        StatusMessage = $"Snapshot from {snapshot.CreatedAt:g} is staged. Review the changes before applying.";
     }
 
     public void ReportError(string message)
@@ -447,7 +477,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DisposeProviders();
     }
 
-    private async Task SelectDomainCoreAsync(DomainSummary domain, CancellationToken cancellationToken)
+    private async Task SelectDomainCoreAsync(DomainSummary domain, CancellationToken cancellationToken, bool discardPending = false)
     {
         var account = Accounts.FirstOrDefault(item => item.Domains.Contains(domain))
             ?? throw new InvalidOperationException($"The provider account for {domain.Name} is no longer available.");
@@ -459,8 +489,25 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             throw new InvalidOperationException($"{domain.Name} is not using {candidate.ProviderName} authoritative DNS. Its records cannot be enumerated through this provider.");
         }
 
-        // Commit the target and its records together only after a successful read.
-        var draft = _drafts.Load(domain.Name, candidate.AccountId, candidate.ZoneId);
+        // A refresh must not immediately reload the very draft being discarded.
+        var sameTarget = candidate.AccountId == _provider.AccountId && candidate.ZoneId == _provider.ZoneId &&
+            domain.Name.Equals(SelectedDomain?.Name, StringComparison.OrdinalIgnoreCase);
+        var draft = discardPending && sameTarget ? null : _drafts.Load(domain.Name, candidate.AccountId, candidate.ZoneId);
+        IReadOnlyList<DnsRecord>? restored = null;
+        var alreadyApplied = false;
+        if (draft is not null && !candidate.IsReadOnly)
+        {
+            var fingerprint = ZoneComparer.Fingerprint(zone.Records);
+            alreadyApplied = fingerprint == ZoneComparer.Fingerprint(draft.Records);
+            if (!alreadyApplied && draft.OriginalFingerprint == fingerprint)
+                restored = ZoneComparer.ReconcileForRestore(zone.Records, draft.Records, draft.UpdateOriginals);
+        }
+
+        // Finish the incoming read before deleting the outgoing draft. A failed
+        // or cancelled load must leave both the old selection and its edits intact.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (alreadyApplied) _drafts.Delete(domain.Name, candidate.AccountId, candidate.ZoneId);
+        if (discardPending) DeleteDraft();
         ActivateProvider(candidate);
         SelectedDomain = domain;
         SetRecords(zone.Records);
@@ -469,12 +516,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _lastRefreshed = zone.RetrievedAt;
         OnPropertyChanged(nameof(LastRefreshedText));
         StatusMessage = $"Loaded {Records.Count} records for {domain.Name}.";
-        if (draft is not null)
+        if (alreadyApplied)
+            StatusMessage = "The provider already matches your saved draft. No changes are pending.";
+        else if (restored is not null)
         {
-            if (draft.OriginalFingerprint == ZoneComparer.Fingerprint(_originalRecords) && !IsReadOnly)
-            { SetCurrentRecords(draft.Records); StatusMessage = "Restored your saved draft. Review the pending changes before applying."; }
-            else StatusMessage = "A saved draft exists, but this zone changed or the account is read-only. Use Action → Restore Saved Draft to review it.";
+            SetCurrentRecords(restored, persistDraft: false);
+            StatusMessage = "Restored your saved draft. Review the pending changes before applying.";
         }
+        else if (draft is not null)
+            StatusMessage = IsReadOnly ? "A saved draft exists for this read-only account."
+                : "The zone changed since your draft was saved. Use Action → Restore Saved Draft to review it.";
     }
 
     private void SetRecords(IEnumerable<DnsRecord> records)
@@ -492,7 +543,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(RecordCountText));
     }
 
-    private void SetCurrentRecords(IEnumerable<DnsRecord> records)
+    private void SetCurrentRecords(IEnumerable<DnsRecord> records, bool persistDraft = true)
     {
         Records.Clear();
         foreach (var record in records.Select(record => record.Clone()))
@@ -500,12 +551,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Records.Add(new DnsRecordViewModel(record));
         }
         SelectedRecord = null;
-        RefreshChanges();
+        RefreshChanges(persistDraft);
     }
 
     private void RefreshChanges(bool persistDraft = true)
     {
-        var changes = ZoneComparer.Diff(_originalRecords, CurrentRecords());
+        var current = CurrentRecords();
+        var changes = ZoneComparer.Diff(_originalRecords, current);
         PendingChanges.Clear();
         foreach (var change in changes)
         {
@@ -521,13 +573,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (persistDraft && SelectedDomain is not null)
         {
             if (PendingChanges.Count == 0) DeleteDraft();
-            else _drafts.Save(new ZoneDraft(SelectedDomain.Name, _provider.AccountId, _provider.ZoneId, ZoneComparer.Fingerprint(_originalRecords), CurrentRecords()));
+            else SaveDraft(current, changes);
         }
         RecordsView.Refresh();
         OnPropertyChanged(nameof(HasPendingChanges));
         OnPropertyChanged(nameof(PendingChangesText));
         OnPropertyChanged(nameof(RecordCountText));
     }
+
+    private void SaveDraft(IReadOnlyList<DnsRecord> records, IEnumerable<ZoneChange> changes) =>
+        _drafts.Save(new ZoneDraft(SelectedDomain!.Name, _provider.AccountId, _provider.ZoneId,
+            ZoneComparer.Fingerprint(_originalRecords), records,
+            changes.Where(c => c.Kind == ZoneChangeKind.Update).Select(c => c.Original!).ToArray()));
 
     private void SetPendingStatus()
     {
@@ -571,7 +628,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return false;
         }
 
-        if (ShowOnlyModified && record.Status == "Unchanged")
+        if (ShowOnlyModified && (record.Model.IsReadOnly || record.Status == "Unchanged"))
         {
             return false;
         }
@@ -663,7 +720,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         EnsureEditable();
         var draft = _drafts.Load(SelectedDomain!.Name, _provider.AccountId, _provider.ZoneId);
         if (draft is null) { StatusMessage = "No saved draft exists for this target."; return; }
-        StageSnapshot(new ZoneSnapshot(draft.Domain, _provider.ProviderName, DateTimeOffset.Now, draft.OriginalFingerprint, draft.Records, draft.AccountId, draft.ZoneId));
+        var sameBaseline = draft.OriginalFingerprint == ZoneComparer.Fingerprint(_originalRecords);
+        StageRestoredRecords(draft.Records, sameBaseline ? draft.UpdateOriginals : null);
         StatusMessage = "Saved draft staged against the current zone. Review every difference before applying.";
     }
     private void DeleteDraft() { if (SelectedDomain is not null) _drafts.Delete(SelectedDomain.Name, _provider.AccountId, _provider.ZoneId); }

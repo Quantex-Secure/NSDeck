@@ -23,6 +23,36 @@ public sealed class CoreServicesTests
     }
 
     [Fact]
+    public void Restore_matches_equivalent_values_before_legacy_edits_in_a_shared_record_set()
+    {
+        static DnsRecord Mx(string host, int priority) => new()
+        {
+            Name = "@", Type = "MX", Value = host, Priority = priority, ProviderRecordId = "mx-set"
+        };
+        var first = Mx("mail1.example.com.", 10);
+        var second = Mx("mail2.example.com.", 20);
+        var live = new[] { first, second };
+        var restored = ZoneComparer.ReconcileForRestore(live, [Mx("backup.example.com", 30), Mx("MAIL1.EXAMPLE.COM", 10)]);
+        var change = Assert.Single(ZoneComparer.Diff(live, restored));
+        Assert.Equal(ZoneChangeKind.Update, change.Kind);
+        Assert.Equal(second.LocalId, change.Record.LocalId);
+        Assert.Equal(30, change.Record.Priority);
+        Assert.Equal("mx-set", change.Record.ProviderRecordId);
+    }
+
+    [Fact]
+    public void Restore_matches_each_value_at_most_once_and_retains_fresh_provider_identity()
+    {
+        var live = new DnsRecord { Name = "a", Type = "A", Value = "192.0.2.1", ProviderRecordId = "live" };
+        var saved = new DnsRecord { Name = "a", Type = "A", Value = "192.0.2.1", ProviderRecordId = "old" };
+        var restored = ZoneComparer.ReconcileForRestore([live], [saved, saved.Clone()]);
+        var add = Assert.Single(ZoneComparer.Diff([live], restored));
+        Assert.Equal(ZoneChangeKind.Add, add.Kind);
+        Assert.Null(add.Record.ProviderRecordId);
+        Assert.Equal("live", Assert.Single(restored, r => r.LocalId == live.LocalId).ProviderRecordId);
+    }
+
+    [Fact]
     public void Fingerprint_is_order_independent()
     {
         var first = Record("@", "A", "203.0.113.10");

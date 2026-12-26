@@ -26,4 +26,4 @@ Do not attach API keys, tokens, service-account files, DPAPI settings, raw logs,
 - Windows DNS uses a constrained JEA endpoint and the caller's Windows identity; NSDeck does not store Domain Admin credentials.
 - Zone writes are validated, checked for concurrent changes, snapshotted, applied, and verified.
 - Shareable diagnostics anonymize domains, server names, fingerprints, and provider error details.
-- Release artifacts are expected to be distributed with SHA-256 checksums. Until Quantex Secure publishes signed binaries, Windows may identify releases as coming from an unknown publisher.
+- Check release artifacts against the published SHA-256 checksums and verify the Authenticode signature on each executable. See the release notes for signing details.

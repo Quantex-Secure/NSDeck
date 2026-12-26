@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Azure.Core;
 using NSDeck.Core.Models;
+using NSDeck.Core.Providers;
 using NSDeck.Providers.Cloud;
 
 namespace NSDeck.Tests;
@@ -45,6 +46,7 @@ public sealed class CloudProviderTests
             ? Json("""{"success":true,"result":[{"id":"zone1","name":"example.com","status":"active"}],"result_info":{"total_pages":1}}""")
             : Json("""{"success":true,"result":[{"id":"r1","type":"A","name":"www.example.com","content":"203.0.113.9","ttl":300}],"result_info":{"total_pages":1}}"""));
         using var provider = new CloudflareDnsProvider(new CloudflareDnsOptions("token"), new HttpClient(handler));
+        Assert.False(((IDnsProvider)provider).RequiresUniformRecordSetTtl);
 
         var domains = await provider.GetDomainsAsync();
         var zone = await provider.GetZoneAsync("example.com");
@@ -53,6 +55,25 @@ public sealed class CloudProviderTests
         Assert.True(domains[0].IsUsingProviderDns);
         Assert.Equal("www", Assert.Single(zone.Records).Name);
         Assert.Equal("r1", zone.Records[0].ProviderRecordId);
+    }
+
+    [Fact]
+    public void Azure_record_set_ttl_rule_reaches_the_selected_zone_and_explains_conflicts()
+    {
+        using var account = new AccountDnsProvider(new AzureDnsProvider(new("subscription"), credential: new StaticCredential()),
+            "profile", "Default", false);
+        var target = ((IDnsProvider)account).ForZone(new DomainSummary("example.com", account.ProviderName));
+        Assert.True(target.RequiresUniformRecordSetTtl);
+
+        var existing = new DnsRecord { Name = "@", Type = "TXT", Value = "first", TtlSeconds = 3600 };
+        var added = new DnsRecord { Name = "@", Type = "TXT", Value = "second", TtlSeconds = 1800 };
+        var invalid = target.ValidateRecords([existing, added]);
+        Assert.False(invalid.IsValid);
+        Assert.Contains("@ TXT", invalid.ErrorSummary);
+        Assert.Contains("3600", invalid.ErrorSummary);
+        Assert.Contains("1800", invalid.ErrorSummary);
+        added.TtlSeconds = existing.TtlSeconds;
+        Assert.True(target.ValidateRecords([existing, added]).IsValid);
     }
 
     [Fact]

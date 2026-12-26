@@ -70,7 +70,9 @@ Append-only JSON audit logs are written beneath `%LOCALAPPDATA%\NSDeck\logs`. Th
 
 `AccountDnsProvider` enforces read-only access and carries the profile plus provider-account identity. `ZoneTargetProvider` binds a selected `DomainSummary` to its stable provider zone ID and public/private visibility. Azure, Route 53, Cloudflare, and Google expose ID-aware read/write overloads. Ambiguous legacy name-only lookup fails instead of picking an arbitrary zone. Snapshot directories hash the account/zone/domain tuple; account profile names are anonymized in diagnostic exports.
 
-Zone selection loads a candidate before committing the provider and displayed records. `DraftStore` persists the expected baseline fingerprint and desired records under DPAPI encryption. Matching drafts restore automatically; changed baselines require explicit review.
+Zone selection loads a candidate before committing the provider and displayed records. A confirmed discard deletes the outgoing draft only after a successful read. Refresh skips restoration of the draft being discarded.
+
+`DraftStore` encrypts the baseline fingerprint, desired records, and original values of updated rows with DPAPI. Local IDs can change on each provider read. Restore matches canonical record content one value at a time, retains current provider-managed rows, and attaches edited values to the matching live IDs. Older drafts and snapshots lack original values, so an update can be inferred only for an unambiguous pair in a record set. A draft matching the provider's current state is complete. Other changes to the baseline require explicit review.
 
 ## Scanner and record templates
 

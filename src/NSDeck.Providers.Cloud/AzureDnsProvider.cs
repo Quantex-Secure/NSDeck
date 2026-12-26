@@ -40,6 +40,7 @@ public sealed class AzureDnsProvider : JsonDnsProviderBase, IDnsProvider
     public string AccountId => "azure/" + _options.SubscriptionId;
 
     public string ProviderName => "Azure DNS";
+    public bool RequiresUniformRecordSetTtl => true;
 
     public async Task<IReadOnlyList<DomainSummary>> GetDomainsAsync(CancellationToken cancellationToken = default)
     {
@@ -172,8 +173,9 @@ public sealed class AzureDnsProvider : JsonDnsProviderBase, IDnsProvider
 
     private static object BuildRecordSetBody(IReadOnlyList<DnsRecord> records)
     {
-        if (records.Select(record => record.TtlSeconds).Distinct().Count() != 1)
-            throw new InvalidOperationException($"Azure DNS requires every value in {records[0].Name} {records[0].Type} to use the same TTL.");
+        var ttls = records.Select(record => record.TtlSeconds).Distinct().ToArray();
+        if (ttls.Length != 1)
+            throw new InvalidOperationException($"Azure DNS requires every value in {records[0].Name} {records[0].Type} to use the same TTL. The current values use {string.Join(", ", ttls)} seconds.");
         var ttl = records[0].TtlSeconds;
         object values = records[0].Type.ToUpperInvariant() switch
         {

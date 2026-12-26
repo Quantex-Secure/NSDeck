@@ -9,6 +9,7 @@
 AppId={{E1C6D188-1EC0-4CE4-920C-A7CCFD9009B8}
 AppName=NSDeck
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
 AppPublisher=Quantex Secure
 VersionInfoCompany=Quantex Secure
 VersionInfoCopyright=Copyright (C) 2026 Quantex Secure
