@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.2 preview — 2026-12-26
+
+- Fixed false Add and Delete pairs after reopening a saved draft or restoring a snapshot.
+- Fixed confirmed discard when refreshing or switching zones. Failed and cancelled reads keep the original draft.
+- Added Undo for individual pending changes and a deletion summary before Apply.
+- New records inherit the existing record set's TTL on Azure DNS, Google Cloud DNS, and Route 53.
+- Added Azure Artifact Signing support to the Windows release build.
+
+See [the draft recovery release notes](docs/RELEASE_NOTES_0.7.2.md).
+
 ## 0.7.1 preview — 2026-09-10
 
 - Added a profile dropdown beside Accounts for immediate switching.

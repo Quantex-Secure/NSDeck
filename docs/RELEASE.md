@@ -12,7 +12,13 @@ To Authenticode-sign the executable and installer, install a trusted code-signin
 .\build-release.ps1 -CertificateThumbprint "CERTIFICATE_THUMBPRINT"
 ```
 
-The signing step uses SHA-256 and a trusted timestamp. A certificate is intentionally not stored in the repository.
+Alternatively, use [Azure Artifact Signing with SignTool](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations). Supply the SDK-compatible client library and a local metadata file identifying the signing endpoint, account, and certificate profile. Keep the metadata and credentials outside version control.
+
+```powershell
+.\build-release.ps1 -ArtifactSigningDlib $dlibPath -ArtifactSigningMetadata $metadataPath -ReleaseBaseUri $releaseBaseUri
+```
+
+The script signs the application before packaging it, signs the finished installer, and verifies both signatures and timestamps before recording their SHA-256 checksums. Ensure `ISCC.exe` is on PATH when building the installer. Local builds and the packaging workflow remain unsigned by default.
 
 Automatic updates require a stable HTTPS release location and signing identity. Those external values must be chosen before an updater can safely be enabled; the application must never install an unsigned update merely because a remote version number is newer.
 
@@ -31,7 +37,8 @@ The `Package preview release` workflow accepts an existing tag, checks it agains
 For this preview:
 
 ```powershell
-.\build-release.ps1 -ReleaseBaseUri "https://github.com/Quantex-Secure/NSDeck/releases/download/v0.7.0-preview.1"
+$releaseBaseUri = "https://github.com/Quantex-Secure/NSDeck/releases/download/v0.7.2-preview.1"
+.\build-release.ps1 -ArtifactSigningDlib $dlibPath -ArtifactSigningMetadata $metadataPath -ReleaseBaseUri $releaseBaseUri
 ```
 
-Publish the versioned executable, portable ZIP, installer when available, SHA-256 file, and `update-manifest.json` as a GitHub **prerelease**, using `docs/RELEASE_NOTES_0.7.md`. The tag must refer to the source used to build those artifacts. Do not label an unsigned preview as a signed or production-validated build. A signing certificate must be provisioned separately; never generate a self-signed certificate to impersonate trusted publisher status.
+Publish the versioned executable, portable ZIP, installer, SHA-256 file, and `update-manifest.json` as a GitHub **prerelease**, using `docs/RELEASE_NOTES_0.7.2.md`. The tag must refer to the source used to build those artifacts. Confirm the release notes accurately describe the signatures on the uploaded files.

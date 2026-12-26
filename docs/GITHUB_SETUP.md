@@ -45,4 +45,4 @@ Create tag `v0.6.0` after CI passes. Upload only:
 - `NSDeck-0.6.0-SHA256.txt`
 - a signed installer, when one is available
 
-The executable is currently unsigned. Label it clearly as a preview until Quantex Secure has a trusted Authenticode signing certificate and a protected release process.
+Label preview builds clearly and document their signing status. Follow the [release and signing instructions](RELEASE.md) for subsequent releases.

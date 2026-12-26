@@ -2,10 +2,21 @@
     [string]$Configuration = "Release",
     [string]$CertificateThumbprint = "",
     [string]$ReleaseBaseUri = "",
-    [string[]]$BlockedTerms = @()
+    [string[]]$BlockedTerms = @(),
+    [string]$ArtifactSigningDlib = "",
+    [string]$ArtifactSigningMetadata = ""
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([bool]$ArtifactSigningDlib -ne [bool]$ArtifactSigningMetadata) {
+    throw 'Supply both -ArtifactSigningDlib and -ArtifactSigningMetadata for Azure Artifact Signing.'
+}
+if ($ArtifactSigningDlib) {
+    if ($CertificateThumbprint) { throw 'Choose either Azure Artifact Signing or a local signing certificate.' }
+    $ArtifactSigningDlib = (Get-Item -LiteralPath $ArtifactSigningDlib).FullName
+    $ArtifactSigningMetadata = (Get-Item -LiteralPath $ArtifactSigningMetadata).FullName
+}
 
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectPath = Join-Path $projectRoot "src\NSDeck.Desktop\NSDeck.Desktop.csproj"
@@ -58,11 +69,18 @@ function Find-SignTool {
 }
 
 function Sign-Artifact([string]$path) {
-    if ([string]::IsNullOrWhiteSpace($CertificateThumbprint)) { return }
+    if (-not $ArtifactSigningDlib -and -not $CertificateThumbprint) { return }
     $signTool = Find-SignTool
     if (-not $signTool) { throw "signtool.exe was not found. Install the Windows SDK signing tools." }
-    & $signTool sign /sha1 $CertificateThumbprint /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $path
+    if ($ArtifactSigningDlib) {
+        & $signTool sign /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $ArtifactSigningDlib /dmdf $ArtifactSigningMetadata $path
+    }
+    else {
+        & $signTool sign /sha1 $CertificateThumbprint /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $path
+    }
     if ($LASTEXITCODE -ne 0) { throw "Signing failed for $path." }
+    & $signTool verify /pa /all /tw $path
+    if ($LASTEXITCODE -ne 0) { throw "Signature or timestamp verification failed for $path." }
 }
 
 Sign-Artifact $versionedExe
@@ -105,4 +123,4 @@ if ($inno) {
 
 Write-Host "Release $version created in $releasePath"
 if (-not $inno) { Write-Host "Inno Setup was not installed, so the optional installer was not compiled." }
-if ([string]::IsNullOrWhiteSpace($CertificateThumbprint)) { Write-Host "Artifacts are unsigned. Supply -CertificateThumbprint after installing a code-signing certificate." }
+if (-not $ArtifactSigningDlib -and -not $CertificateThumbprint) { Write-Host "Artifacts are unsigned. Supply a local signing certificate thumbprint or Azure Artifact Signing parameters to sign them." }
